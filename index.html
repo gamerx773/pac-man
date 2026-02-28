@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Maze Chaser (Pac-like)</title>
+  <style>
+    body {
+      background: #000;
+      color: #fff;
+      font-family: Arial, sans-serif;
+      text-align: center;
+      margin: 0;
+      padding: 20px;
+    }
+
+    canvas {
+      border: 2px solid #fff;
+      background: #000;
+      display: block;
+      margin: 0 auto;
+    }
+
+    #info {
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Maze Chaser (Pac-like)</h1>
+  <div id="info">
+    <p>Use arrow keys or WASD to move. Eat all pellets, avoid ghosts.</p>
+  </div>
+  <canvas id="game" width="448" height="496"></canvas>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    // Tile settings
+    const TILE_SIZE = 16; // 28 x 31 tiles -> 448x496
+    const ROWS = 31;
+    const COLS = 28;
+
+    // Map legend
+    // 0 = empty path
+    // 1 = wall
+    // 2 = pellet
+    // 3 = power pellet
+    // 4 = ghost house door (treated like wall for player, but ghosts can pass)
+    const level = [
+      "1111111111111111111111111111",
+      "1222222222112222222222222221",
+      "1211112112112112112111112121",
+      "1311112112112112112111112131",
+      "1211112112112112112111112121",
+      "1222222222222222222222222221",
+      "1211112112111111112112111121",
+      "1222222112222222222112222221",
+      "1111112111114444111112111111",
+      "0000012111114444111112100000",
+      "1111112111114444111112111111",
+      "1222222222222222222222222221",
+      "1211112112112112112111112121",
+      "1311112112112112112111112131",
+      "1222222222112222222222222221",
+      "1211111112112112111111111121",
+      "1222222222222222222222222221",
+      "1111111111111111111111111111",
+      "1000000000000000000000000001",
+      "1111111111111111111111111111",
+      "1222222222222222222222222221",
+      "1211112112112112112111112121",
+      "1311112112112112112111112131",
+      "1211112112112112112111112121",
+      "1222222222222222222222222221",
+      "1211112112111111112112111121",
+      "1222222112222222222112222221",
+      "1111112111111111111112111111",
+      "1222222222222222222222222221",
+      "1211111111112111111111111121",
+      "1222222222222222222222222221",
+    ];
+
+    const map = level.map(row => row.split("").map(c => parseInt(c, 10)));
+
+    // Player
+    const player = {
+      x: 14,
+      y: 23,
+      dir: { x: 0, y: 0 },
+      nextDir: { x: 0, y: 0 },
+      speed: 0.08, // tiles per frame
+      radius: 6,
+      color: "yellow",
+      lives: 3,
+      score: 0,
+    };
+
+    // Ghosts
+    const ghosts = [
+      { x: 13, y: 14, dir: { x: 1, y: 0 }, color: "red", speed: 0.06 },
+      { x: 14, y: 14, dir: { x: -1, y: 0 }, color: "pink", speed: 0.06 },
+      { x: 13, y: 15, dir: { x: 1, y: 0 }, color: "cyan", speed: 0.06 },
+      { x: 14, y: 15, dir: { x: -1, y: 0 }, color: "orange", speed: 0.06 },
+    ];
+
+    let frightened = false;
+    let frightenedTimer = 0;
+    let gameState = "READY"; // READY, PLAYING, GAMEOVER, WIN
+
+    // Input
+    const keyDirMap = {
+      ArrowUp: { x: 0, y: -1 },
+      ArrowDown: { x: 0, y: 1 },
+      ArrowLeft: { x: -1, y: 0 },
+      ArrowRight: { x: 1, y: 0 },
+      w: { x: 0, y: -1 },
+      s: { x: 0, y: 1 },
+      a: { x: -1, y: 0 },
+      d: { x: 1, y: 0 },
+    };
+
+    document.addEventListener("keydown", (e) => {
+      const d = keyDirMap[e.key];
+      if (d) {
+        player.nextDir = d;
+        if (gameState === "READY") gameState = "PLAYING";
+        if (gameState === "GAMEOVER" || gameState === "WIN") resetGame();
+      }
+    });
+
+    // Helpers
+    function isWall(x, y) {
+      if (y < 0 || y >= ROWS || x < 0 || x >= COLS) return true;
+      const t = map[y][x];
+      return t === 1;
+    }
+
+    function isDoor(x, y) {
+      if (y < 0 || y >= ROWS || x < 0 || x >= COLS) return false;
+      return map[y][x] === 4;
+    }
+
+    function tileCenterX(tileX) {
+      return tileX * TILE_SIZE + TILE_SIZE / 2;
+    }
+    function tileCenterY(tileY) {
+      return tileY * TILE_SIZE + TILE_SIZE / 2;
+    }
+
+    function distance(a, b) {
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    // Reset
+    function resetGame() {
+      // reset map pellets
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (level[y][x] === "2") map[y][x] = 2;
+          if (level[y][x] === "3") map[y][x] = 3;
+        }
+      }
+
+      player.x = 14;
+      player.y = 23;
+      player.dir = { x: 0, y: 0 };
+      player.nextDir = { x: 0, y: 0 };
+      player.score = 0;
+      player.lives = 3;
+
+      ghosts[0].x = 13; ghosts[0].y = 14; ghosts[0].dir = { x: 1, y: 0 };
+      ghosts[1].x = 14; ghosts[1].y = 14; ghosts[1].dir = { x: -1, y: 0 };
+      ghosts[2].x = 13; ghosts[2].y = 15; ghosts[2].dir = { x: 1, y: 0 };
+      ghosts[3].x = 14; ghosts[3].y = 15; ghosts[3].dir = { x: -1, y: 0 };
+
+      frightened = false;
+      frightenedTimer = 0;
+      gameState = "READY";
+    }
+
+    // Ghost AI: simple random with slight chase towards player when not frightened
+    function updateGhost(ghost) {
+      const gx = ghost.x;
+      const gy = ghost.y;
+
+      // At tile center, maybe change direction
+      const tileX = Math.round(gx);
+      const tileY = Math.round(gy);
+      const cx = tileCenterX(tileX);
+      const cy = tileCenterY(tileY);
+      const px = gx * TILE_SIZE;
+      const py = gy * TILE_SIZE;
+      const nearCenter = Math.abs(px - cx) < 2 && Math.abs(py - cy) < 2;
+
+      if (nearCenter) {
+        const dirs = [
+          { x: 1, y: 0 },
+          { x: -1, y: 0 },
+          { x: 0, y: 1 },
+          { x: 0, y: -1 },
+        ];
+
+        // Don't reverse unless needed
+        const opposite = { x: -ghost.dir.x, y: -ghost.dir.y };
+
+        // Filter legal moves
+        const options = dirs.filter(d => {
+          const nx = tileX + d.x;
+          const ny = tileY + d.y;
+          if (d.x === opposite.x && d.y === opposite.y) return false;
+          if (isWall(nx, ny)) return false;
+          // ghosts can pass door
+          return true;
+        });
+
+        if (options.length > 0) {
+          if (!frightened) {
+            // pick option that roughly moves towards player most
+            let best = options[0];
+            let bestScore = -Infinity;
+            options.forEach(o => {
+              const tx = tileX + o.x;
+              const ty = tileY + o.y;
+              const dx = player.x - tx;
+              const dy = player.y - ty;
+              const score = -(dx * dx + dy * dy);
+              if (score > bestScore) {
+                bestScore = score;
+                best = o;
+              }
+            });
+            ghost.dir = best;
+          } else {
+            // frightened: move roughly away
+            let best = options[0];
+            let bestScore = -Infinity;
+            options.forEach(o => {
+              const tx = tileX + o.x;
+              const ty = tileY + o.y;
+              const dx = player.x - tx;
+              const dy = player.y - ty;
+              const score = dx * dx + dy * dy;
+              if (score > bestScore) {
+                bestScore = score;
+                best = o;
+              }
+            });
+            ghost.dir = best;
+          }
+        }
+      }
+
+      // Move
+      let nextX = ghost.x + ghost.dir.x * ghost.speed;
+      let nextY = ghost.y + ghost.dir.y * ghost.speed;
+      let nTileX = Math.round(nextX);
+      let nTileY = Math.round(nextY);
+
+      if (isWall(nTileX, nTileY)) {
+        // stop and pick new direction next frame
+      } else {
+        ghost.x = nextX;
+        ghost.y = nextY;
+      }
+
+      // Wrap tunnel
+      if (ghost.x < 0) ghost.x = COLS - 1;
+      if (ghost.x >= COLS) ghost.x = 0;
+    }
+
+    // Update
+    function update() {
+      if (gameState === "GAMEOVER" || gameState === "WIN") {
+        draw();
+        requestAnimationFrame(update);
+        return;
+      }
+
+      if (gameState === "READY") {
+        draw();
+        requestAnimationFrame(update);
+        return;
+      }
+
+      // Player movement – try to turn in nextDir if possible
+      const tileX = Math.round(player.x);
+      const tileY = Math.round(player.y);
+
+      const cx = tileCenterX(tileX);
+      const cy = tileCenterY(tileY);
+      const px = player.x * TILE_SIZE;
+      const py = player.y * TILE_SIZE;
+
+      const nearCenter = Math.abs(px - cx) < 2 && Math.abs(py - cy) < 2;
+
+      if (nearCenter) {
+        if (!isWall(tileX + player.nextDir.x, tileY + player.nextDir.y)) {
+          player.dir = { ...player.nextDir };
+        }
+      }
+
+      const nextX = player.x + player.dir.x * player.speed;
+      const nextY = player.y + player.dir.y * player.speed;
+      const nextTileX = Math.round(nextX);
+      const nextTileY = Math.round(nextY);
+      if (!isWall(nextTileX, nextTileY)) {
+        player.x = nextX;
+        player.y = nextY;
+      }
+
+      // Wrap tunnel
+      if (player.x < 0) player.x = COLS - 1;
+      if (player.x >= COLS) player.x = 0;
+
+      // Eat pellets / power pellets
+      const ptx = Math.round(player.x);
+      const pty = Math.round(player.y);
+      if (map[pty] && (map[pty][ptx] === 2 || map[pty][ptx] === 3)) {
+        if (map[pty][ptx] === 2) {
+          player.score += 10;
+        } else if (map[pty][ptx] === 3) {
+          player.score += 50;
+          frightened = true;
+          frightenedTimer = 60 * 10; // ~10 seconds
+        }
+        map[pty][ptx] = 0;
+      }
+
+      // Win check (no pellets)
+      let pelletsLeft = 0;
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (map[y][x] === 2 || map[y][x] === 3) pelletsLeft++;
+        }
+      }
+      if (pelletsLeft === 0) {
+        gameState = "WIN";
+      }
+
+      // Ghosts
+      if (frightened) {
+        frightenedTimer--;
+        if (frightenedTimer <= 0) {
+          frightened = false;
+        }
+      }
+
+      ghosts.forEach(g => updateGhost(g));
+
+      // Collisions
+      ghosts.forEach(g => {
+        const d = distance(
+          { x: player.x * TILE_SIZE, y: player.y * TILE_SIZE },
+          { x: g.x * TILE_SIZE, y: g.y * TILE_SIZE }
+        );
+        if (d < TILE_SIZE * 0.5) {
+          if (frightened) {
+            // "eat" ghost -> send back to house
+            g.x = 13.5;
+            g.y = 14;
+            g.dir = { x: 1, y: 0 };
+            player.score += 200;
+          } else {
+            // player dies
+            player.lives--;
+            if (player.lives <= 0) {
+              gameState = "GAMEOVER";
+            } else {
+              // reset positions only
+              player.x = 14;
+              player.y = 23;
+              player.dir = { x: 0, y: 0 };
+              player.nextDir = { x: 0, y: 0 };
+              ghosts[0].x = 13; ghosts[0].y = 14; ghosts[0].dir = { x: 1, y: 0 };
+              ghosts[1].x = 14; ghosts[1].y = 14; ghosts[1].dir = { x: -1, y: 0 };
+              ghosts[2].x = 13; ghosts[2].y = 15; ghosts[2].dir = { x: 1, y: 0 };
+              ghosts[3].x = 14; ghosts[3].y = 15; ghosts[3].dir = { x: -1, y: 0 };
+              frightened = false;
+              frightenedTimer = 0;
+              gameState = "READY";
+            }
+          }
+        }
+      });
+
+      draw();
+      requestAnimationFrame(update);
+    }
+
+    // Draw
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Map
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const t = map[y][x];
+
+          if (t === 1 || t === 4) {
+            // wall / door
+            ctx.fillStyle = t === 1 ? "#0000ff" : "#4444ff";
+            ctx.fillRect(
+              x * TILE_SIZE,
+              y * TILE_SIZE,
+              TILE_SIZE,
+              TILE_SIZE
+            );
+          }
+
+          if (t === 2) {
+            // pellet
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(
+              x * TILE_SIZE + TILE_SIZE / 2,
+              y * TILE_SIZE + TILE_SIZE / 2,
+              2,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+
+          if (t === 3) {
+            // power pellet
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(
+              x * TILE_SIZE + TILE_SIZE / 2,
+              y * TILE_SIZE + TILE_SIZE / 2,
+              4,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+        }
+      }
+
+      // Player
+      ctx.fillStyle = player.color;
+      ctx.beginPath();
+      ctx.arc(
+        player.x * TILE_SIZE + TILE_SIZE / 2,
+        player.y * TILE_SIZE + TILE_SIZE / 2,
+        player.radius,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+
+      // Ghosts
+      ghosts.forEach(g => {
+        ctx.fillStyle = frightened ? "#0000ff" : g.color;
+        ctx.beginPath();
+        ctx.arc(
+          g.x * TILE_SIZE + TILE_SIZE / 2,
+          g.y * TILE_SIZE + TILE_SIZE / 2,
+          6,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+      });
+
+      // UI: score and lives
+      ctx.fillStyle = "white";
+      ctx.font = "14px Arial";
+      ctx.fillText("Score: " + player.score, 10, 14);
+      ctx.fillText("Lives: " + player.lives, canvas.width - 80, 14);
+
+      if (gameState === "READY") {
+        ctx.fillStyle = "yellow";
+        ctx.font = "16px Arial";
+        ctx.fillText("READY!", canvas.width / 2 - 30, canvas.height / 2);
+      } else if (gameState === "GAMEOVER") {
+        ctx.fillStyle = "red";
+        ctx.font = "20px Arial";
+        ctx.fillText("GAME OVER", canvas.width / 2 - 60, canvas.height / 2);
+        ctx.font = "14px Arial";
+        ctx.fillText("Press any direction to restart", canvas.width / 2 - 110, canvas.height / 2 + 20);
+      } else if (gameState === "WIN") {
+        ctx.fillStyle = "lime";
+        ctx.font = "20px Arial";
+        ctx.fillText("YOU WIN!", canvas.width / 2 - 50, canvas.height / 2);
+        ctx.font = "14px Arial";
+        ctx.fillText("Press any direction to play again", canvas.width / 2 - 120, canvas.height / 2 + 20);
+      }
+    }
+
+    // Init: fill pellets from level definition
+    (function initPellets() {
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const c = level[y][x];
+          if (c === "2") map[y][x] = 2;
+          if (c === "3") map[y][x] = 3;
+        }
+      }
+    })();
+
+    resetGame();
+    requestAnimationFrame(update);
+  </script>
+</body>
+</html>
